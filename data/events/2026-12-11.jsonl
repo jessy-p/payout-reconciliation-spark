@@ -1,0 +1,1 @@
+{"event_id": "evt_002680", "event_type": "charge.succeeded", "charge_id": "ch_002680", "merchant_id": "M025", "amount": 35266, "currency": "USD", "event_ts": "2026-12-07T23:29:14Z", "delivered_at": "2026-12-11T00:18:09Z"}

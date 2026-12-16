@@ -1,0 +1,32 @@
+[
+  {
+    "payout_date": "2026-12-07",
+    "merchant_id": "M031",
+    "planted": "missed_refund",
+    "expected_variance_reason": "amount_mismatch",
+    "expected_net": 171166,
+    "reported_net": 183204,
+    "variance": 12038,
+    "note": "report omits a refund of 12038"
+  },
+  {
+    "payout_date": "2026-12-07",
+    "merchant_id": "M022",
+    "planted": "fee_rounding",
+    "expected_variance_reason": "amount_mismatch",
+    "expected_net": 62396,
+    "reported_net": 62399,
+    "variance": 3,
+    "note": "report rounds fees down instead of half up (3 minor units)"
+  },
+  {
+    "payout_date": "2026-12-02",
+    "merchant_id": "M044",
+    "planted": "missing_merchant",
+    "expected_variance_reason": "missing_in_report",
+    "expected_net": 96797,
+    "reported_net": null,
+    "variance": null,
+    "note": "merchant-day absent from the settlement report"
+  }
+]
