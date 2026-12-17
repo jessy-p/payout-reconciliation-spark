@@ -1,4 +1,4 @@
-# Take-home: Daily merchant payout reconciliation
+# Learning Task: Daily merchant payout reconciliation
 
 A payment processor collects card payments for 50 merchants and pays each merchant once a day.
 Every day it also sends a **settlement report** saying what it paid each merchant.
