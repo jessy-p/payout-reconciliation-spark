@@ -1,6 +1,10 @@
 # Payout reconciliation on Spark
 
-Had Claude build me an exercise to learn PySpark, Delta Lake and Databricks.
+An exercise I designed and built with Claude Code to get hands-on with PySpark, Spark SQL,
+Delta Lake and Databricks.
+
+It computes expected daily merchant payouts from a messy payment event feed, reconciles them
+against a processor's settlement reports, and explains every difference.
 
 - [PROBLEM.md](PROBLEM.md): the challenge
 - [SOLUTION.md](SOLUTION.md): approach and results
