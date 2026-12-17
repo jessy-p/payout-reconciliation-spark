@@ -9,7 +9,7 @@ days are UTC dates. The notebook and the test fixture both set it.
 from delta.tables import DeltaTable
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
-from pyspark.sql.types import LongType, StringType, StructField, StructType, TimestampType
+from pyspark.sql.types import DateType, LongType, StringType, StructField, StructType, TimestampType
 
 # Explicit schema: Spark doesn't have to guess types, and a malformed feed fails loudly.
 EVENT_SCHEMA = StructType(
@@ -176,3 +176,68 @@ def expected_payouts(silver: DataFrame, merchants: DataFrame) -> DataFrame:
         )
         .withColumn("net_payout", F.col("gross") - F.col("refunds") - F.col("fees"))
     )
+
+
+# ---------- reconciliation ----------
+
+REPORT_SCHEMA = StructType(
+    [
+        StructField("payout_date", DateType()),
+        StructField("merchant_id", StringType()),
+        StructField("gross", LongType()),
+        StructField("refunds", LongType()),
+        StructField("fees", LongType()),
+        StructField("net_payout", LongType()),
+    ]
+)
+
+
+def read_settlement_reports(spark: SparkSession, path: str) -> DataFrame:
+    """What the processor says it paid: one row per merchant per payout day."""
+    return spark.read.schema(REPORT_SCHEMA).csv(path, header=True)
+
+
+RECONCILE_SQL = """
+SELECT
+    COALESCE(e.payout_date, r.payout_date) AS payout_date,
+    COALESCE(e.merchant_id, r.merchant_id) AS merchant_id,
+
+    e.net_payout AS expected_net,
+    r.net_payout AS reported_net,
+    COALESCE(r.net_payout, 0) - COALESCE(e.net_payout, 0) AS variance,
+
+    CASE
+        WHEN r.merchant_id IS NULL THEN 'missing_in_report'
+        WHEN e.merchant_id IS NULL THEN 'unexpected_in_report'
+        WHEN e.gross = r.gross AND e.refunds = r.refunds
+         AND e.fees = r.fees AND e.net_payout = r.net_payout THEN 'matched'
+        ELSE 'amount_mismatch'
+    END AS variance_reason,
+
+    -- which components differ, e.g. 'refunds, net_payout' (concat_ws skips the NULLs)
+    CONCAT_WS(', ',
+        CASE WHEN e.gross      <> r.gross      THEN 'gross'      END,
+        CASE WHEN e.refunds    <> r.refunds    THEN 'refunds'    END,
+        CASE WHEN e.fees       <> r.fees       THEN 'fees'       END,
+        CASE WHEN e.net_payout <> r.net_payout THEN 'net_payout' END
+    ) AS mismatched_fields,
+
+    e.gross AS expected_gross,     r.gross AS reported_gross,
+    e.refunds AS expected_refunds, r.refunds AS reported_refunds,
+    e.fees AS expected_fees,       r.fees AS reported_fees
+
+FROM {expected} AS e
+FULL OUTER JOIN {reported} AS r
+    ON  e.payout_date = r.payout_date
+    AND e.merchant_id = r.merchant_id
+"""
+
+
+def reconcile(spark: SparkSession, expected: DataFrame, reported: DataFrame) -> DataFrame:
+    """Compare expected payouts with the settlement report, one row per merchant per day.
+
+    Written in Spark SQL so analysts and QA can read the rules. FULL OUTER JOIN keeps rows that
+    exist on only one side: those are the missing_in_report / unexpected_in_report cases that an
+    inner join would silently drop. variance = reported - expected (positive = overpaid).
+    """
+    return spark.sql(RECONCILE_SQL, expected=expected, reported=reported)
