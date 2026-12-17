@@ -226,8 +226,8 @@ SELECT
     e.refunds AS expected_refunds, r.refunds AS reported_refunds,
     e.fees AS expected_fees,       r.fees AS reported_fees
 
-FROM {expected} AS e
-FULL OUTER JOIN {reported} AS r
+FROM expected_payouts_v AS e
+FULL OUTER JOIN settlement_reports_v AS r
     ON  e.payout_date = r.payout_date
     AND e.merchant_id = r.merchant_id
 """
@@ -239,5 +239,10 @@ def reconcile(spark: SparkSession, expected: DataFrame, reported: DataFrame) -> 
     Written in Spark SQL so analysts and QA can read the rules. FULL OUTER JOIN keeps rows that
     exist on only one side: those are the missing_in_report / unexpected_in_report cases that an
     inner join would silently drop. variance = reported - expected (positive = overpaid).
+
+    Temp views give the DataFrames names the SQL can refer to. They exist only in this Spark
+    session and store no data.
     """
-    return spark.sql(RECONCILE_SQL, expected=expected, reported=reported)
+    expected.createOrReplaceTempView("expected_payouts_v")
+    reported.createOrReplaceTempView("settlement_reports_v")
+    return spark.sql(RECONCILE_SQL)
