@@ -52,6 +52,36 @@ def read_events(spark: SparkSession, path: str) -> DataFrame:
 
 # ---------- silver ----------
 
+def validate_events(events: DataFrame, merchants: DataFrame) -> tuple[DataFrame, DataFrame]:
+    """Split events into (valid, quarantined). Quarantined rows get a `quarantine_reason`.
+
+    Two checks:
+    - missing_required_field: any schema field is null. With an explicit schema, Spark doesn't
+      throw on bad input; it sets the field it can't parse to null (bad date, non-numeric amount,
+      missing field, broken JSON line). So one null check catches most malformed records.
+    - unknown_merchant: the row is well formed but its merchant isn't in merchants.csv.
+
+    Quarantine and continue: one bad record doesn't block payouts for every other merchant.
+    Quarantined events never reach silver, so once the data or config is fixed, the next run
+    picks them up from bronze and the MERGE inserts them.
+    """
+    required = [f.name for f in EVENT_SCHEMA.fields]
+    any_null = F.lit(False)
+    for name in required:
+        any_null = any_null | F.col(name).isNull()
+
+    known = merchants.select("merchant_id").distinct().withColumn("_known", F.lit(True))
+    checked = events.join(F.broadcast(known), "merchant_id", "left").withColumn(
+        "quarantine_reason",
+        F.when(any_null, F.lit("missing_required_field"))
+        .when(F.col("_known").isNull(), F.lit("unknown_merchant")),
+    ).drop("_known")
+
+    valid = checked.filter(F.col("quarantine_reason").isNull()).drop("quarantine_reason")
+    quarantined = checked.filter(F.col("quarantine_reason").isNotNull())
+    return valid, quarantined
+
+
 def dedup_events(events: DataFrame) -> DataFrame:
     """Keep one row per event_id: the earliest delivery.
 
@@ -90,4 +120,59 @@ def merge_into_silver(spark: SparkSession, batch: DataFrame, table_name: str) ->
         .merge(batch.alias("s"), "t.event_id = s.event_id")
         .whenNotMatchedInsertAll()
         .execute()
+    )
+
+
+# ---------- gold ----------
+
+MERCHANT_SCHEMA = StructType(
+    [
+        StructField("merchant_id", StringType()),
+        StructField("name", StringType()),
+        StructField("fee_bps", LongType()),
+        StructField("fixed_fee", LongType()),
+    ]
+)
+
+
+def read_merchants(spark: SparkSession, path: str) -> DataFrame:
+    """Merchant fee settings: fee_bps (290 = 2.9%) and fixed_fee in USD cents."""
+    return spark.read.schema(MERCHANT_SCHEMA).csv(path, header=True)
+
+
+def charge_fee(amount: str = "amount", fee_bps: str = "fee_bps", fixed_fee: str = "fixed_fee"):
+    """Rule 2: round_half_up(amount * fee_bps / 10000) + fixed_fee, in integer cents.
+
+    Round half up with integers only: add half the divisor (5000), then integer-divide.
+    e.g. 2500 cents at 290 bps = 72.5 -> (725000 + 5000) div 10000 = 73.
+    Valid because amounts are always positive. No floats and no division into a double.
+    """
+    return F.expr(f"({amount} * {fee_bps} + 5000) div 10000 + {fixed_fee}")
+
+
+def expected_payouts(silver: DataFrame, merchants: DataFrame) -> DataFrame:
+    """Gold: what each merchant should be paid per day (rules 2-4).
+
+    merchants is tiny (50 rows), so it is broadcast: Spark copies it to every executor and
+    joins locally, instead of shuffling the large events table across the cluster.
+    Inner join is safe here: validate_events() already quarantined unknown merchants,
+    so every silver event has a match.
+    """
+    fees = merchants.select("merchant_id", "fee_bps", "fixed_fee")
+    is_charge = F.col("event_type") == "charge.succeeded"
+    is_refund = F.col("event_type") == "charge.refunded"
+
+    priced = silver.join(F.broadcast(fees), "merchant_id", "inner").withColumn(
+        "fee",
+        F.when(is_charge, charge_fee()).otherwise(F.lit(0)),  # fees are not returned on refunds
+    )
+
+    return (
+        priced.groupBy("payout_date", "merchant_id")
+        .agg(
+            F.sum(F.when(is_charge, F.col("amount")).otherwise(0)).alias("gross"),
+            F.sum(F.when(is_refund, F.col("amount")).otherwise(0)).alias("refunds"),
+            F.sum("fee").alias("fees"),
+        )
+        .withColumn("net_payout", F.col("gross") - F.col("refunds") - F.col("fees"))
     )
